@@ -252,6 +252,7 @@ class MainActivity : Activity() {
     /** Draw edge to edge (required on Android 15) and keep content clear of the bars and keyboard. */
     private fun fitToSystemBars(root: View) {
         if (Build.VERSION.SDK_INT >= 30) {
+            @Suppress("DEPRECATION") // still needed below Android 15, a no-op where edge-to-edge is enforced
             window.setDecorFitsSystemWindows(false)
         } else {
             @Suppress("DEPRECATION")
