@@ -1,0 +1,101 @@
+name: Android build
+
+# Push to main: build a signed APK as a workflow artifact (smoke test).
+# Push a tag like v1.2.3: build it and publish a GitHub Release. The app updates itself from there.
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  APK_NAME: ArnelKape-Staff.apk
+  # SHA-256 of the release signing certificate. Builds signed with any other key are refused.
+  EXPECTED_CERT_SHA256: b700bd41a0b40e5e883705d04eb038f244bd514eeef6fad610bb2cd856d01b4d
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Work out the version
+        id: version
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            V="${GITHUB_REF_NAME#v}"
+            if ! [[ "$V" =~ ^[0-9]+\.[0-9]{1,2}\.[0-9]{1,2}$ ]]; then
+              echo "::error::Tag must look like v1.2.3 (minor and patch 0-99), got $GITHUB_REF_NAME"; exit 1
+            fi
+          else
+            V="0.0.1"
+          fi
+          echo "name=$V" >> "$GITHUB_OUTPUT"
+          echo "Version $V"
+
+      - name: Set up the signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PASSWORD" ]; then
+            echo "::error::Signing secrets are missing (KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD)"; exit 1
+          fi
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+          {
+            echo "storeFile=$RUNNER_TEMP/release.jks"
+            echo "storePassword=$KEYSTORE_PASSWORD"
+            echo "keyAlias=$KEY_ALIAS"
+            echo "keyPassword=$KEY_PASSWORD"
+          } > key.properties
+
+      - name: Build release APK
+        run: ./gradlew --no-daemon assembleRelease -PappVersionName=${{ steps.version.outputs.name }}
+
+      - name: Check the signature
+        run: |
+          APK=app/build/outputs/apk/release/app-release.apk
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          OUT=$("$BT/apksigner" verify --print-certs "$APK")
+          echo "$OUT"
+          echo "$OUT" | grep -qi "certificate SHA-256 digest: $EXPECTED_CERT_SHA256" \
+            || { echo "::error::APK is not signed with the release key"; exit 1; }
+          cp "$APK" "$APK_NAME"
+          sha256sum "$APK_NAME"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ArnelKape-Staff-${{ steps.version.outputs.name }}
+          path: ${{ env.APK_NAME }}
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Release notes = the tagged commit's message (shown in the app's update dialog).
+          git log -1 --format=%B > notes.md
+          gh release create "$GITHUB_REF_NAME" "$APK_NAME" \
+            --title "ArnelKape Staff $GITHUB_REF_NAME" \
+            --notes-file notes.md \
+            --latest
+
+      - name: Clean up signing files
+        if: always()
+        run: rm -f key.properties "$RUNNER_TEMP/release.jks"
