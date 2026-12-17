@@ -90,7 +90,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           # Release notes = the tagged commit's message (shown in the app's update dialog).
-          git log -1 --format=%B > notes.md
+          git log -1 --format=%B | grep -viE '^co-authored-by:' > notes.md
           gh release create "$GITHUB_REF_NAME" "$APK_NAME" \
             --title "ArnelKape Staff $GITHUB_REF_NAME" \
             --notes-file notes.md \
